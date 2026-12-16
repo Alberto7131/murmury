@@ -183,3 +183,18 @@ def test_empty_or_comment_only_transcript_warns(tmp_path):
     assert s1.warning == "no text found"
     assert s2.text == ""
     assert s2.warning == "no text found"
+
+
+def test_vtt_multiple_voices_in_single_cue(tmp_path):
+    path = tmp_path / "multi_voice.vtt"
+    path.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\n"
+        "<v Alice>Can we ship Friday?</v> <v Bob>No, Monday.</v>\n",
+        encoding="utf-8",
+    )
+
+    [source] = material.load([path])
+
+    assert source.warning is None
+    assert source.text == "[00:01] Alice: Can we ship Friday?\n[00:01] Bob: No, Monday."

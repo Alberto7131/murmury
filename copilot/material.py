@@ -566,26 +566,45 @@ def _format_timestamp(seconds: int, *, include_hours: bool) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def _clean_cue_text(lines: list[str]) -> tuple[str | None, str]:
-    """Extract optional speaker and clean inline tags/entities from cue text lines."""
+_VOICE_RE = re.compile(r"<v(?:\.[^>\s]+)*\s+([^>]+)>")
+
+
+def _strip_cue_segment(segment: str) -> str:
+    """Strip inline tags/entities and collapse whitespace in a cue segment."""
+    cleaned = re.sub(r"<[^>]+>", "", segment)
+    return " ".join(html.unescape(cleaned).split())
+
+
+def _extract_prefix_speaker(cleaned: str) -> tuple[str | None, str]:
+    """Extract optional 'Speaker: text' prefix from plain cue text."""
+    prefix_match = re.match(r"^([^\W\d_][\w .'-]{0,59}):\s+(.+)$", cleaned)
+    if prefix_match:
+        return prefix_match.group(1).strip(), prefix_match.group(2).strip()
+    return None, cleaned
+
+
+def _clean_cue_text(lines: list[str]) -> list[tuple[str | None, str]]:
+    """Extract (speaker, text) turns from cue text lines, splitting multi-voice cues."""
     raw = " ".join(line.strip() for line in lines if line.strip())
     if not raw:
-        return None, ""
-    speaker: str | None = None
-    voice_match = re.match(r"^<v(?:\.[^>\s]+)*\s+([^>]+)>", raw)
-    if voice_match:
-        speaker = voice_match.group(1).strip()
-        raw = raw[voice_match.end() :]
-    cleaned = re.sub(r"<[^>]+>", "", raw)
-    cleaned = " ".join(html.unescape(cleaned).split())
-    if not cleaned:
-        return None, ""
-    if speaker is None:
-        prefix_match = re.match(r"^([^\W\d_][\w .'-]{0,59}):\s+(.+)$", cleaned)
-        if prefix_match:
-            speaker = prefix_match.group(1).strip()
-            cleaned = prefix_match.group(2).strip()
-    return speaker, cleaned
+        return []
+    matches = list(_VOICE_RE.finditer(raw))
+    if not matches:
+        cleaned = _strip_cue_segment(raw)
+        if not cleaned:
+            return []
+        return [_extract_prefix_speaker(cleaned)]
+    turns: list[tuple[str | None, str]] = []
+    if matches[0].start() > 0:
+        leading = _strip_cue_segment(raw[: matches[0].start()])
+        if leading:
+            turns.append(_extract_prefix_speaker(leading))
+    for idx, match in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+        cleaned = _strip_cue_segment(raw[match.end() : end])
+        if cleaned:
+            turns.append((match.group(1).strip(), cleaned))
+    return turns
 
 
 def _format_turns(cues: list[tuple[int, str | None, str]]) -> str:
@@ -642,9 +661,9 @@ def _parse_transcript_blocks(text: str, *, srt: bool) -> str:
         end_secs = _parse_timestamp(end_tokens[0], srt=srt)
         if start_secs is None or end_secs is None:
             continue
-        speaker, cue_text = _clean_cue_text(lines[timing_idx + 1 :])
-        if cue_text:
-            cues.append((start_secs, speaker, cue_text))
+        for speaker, cue_text in _clean_cue_text(lines[timing_idx + 1 :]):
+            if cue_text:
+                cues.append((start_secs, speaker, cue_text))
     return _format_turns(cues)
 
 
